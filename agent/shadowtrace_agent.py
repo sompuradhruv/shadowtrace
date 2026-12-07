@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """ShadowTrace endpoint agent.
 
-Read-only inventory of AI tooling on this machine (macOS, Linux, Windows).
-Standard library only. Makes no network requests except connection attempts
-to this machine's own addresses. Never records secret values, only where a
-secret was found and what kind it is.
+Read-only inventory of AI tooling and risky settings on this machine
+(macOS, Linux, Windows). Standard library only. Never records secret values,
+only where a secret was found and what kind it is.
 
-Usage:  python3 shadowtrace_agent.py            -> writes shadowtrace_scan.json
-        python3 shadowtrace_agent.py --stdout   -> prints JSON
-Then use "Import agent scan" in the dashboard.
+Usage:
+  python3 shadowtrace_agent.py                 write shadowtrace_scan.json (import it in the dashboard)
+  python3 shadowtrace_agent.py --stdout        print the scan as JSON
+  python3 shadowtrace_agent.py --upload URL    send the scan to a ShadowTrace backend, e.g.
+                                               --upload https://shadowtrace.<you>.workers.dev
+      The upload key is read from the SHADOWTRACE_KEY environment variable, not from the
+      command line, so it does not end up in shell history or the process list.
+      By default the hostname is replaced by a short hash and no username is sent.
+      Add --real-hostname to send the real hostname.
 """
-import getpass,json,os,platform,re,socket,subprocess,sys
+import hashlib,json,os,platform,re,socket,subprocess,sys,urllib.error,urllib.request
 from datetime import datetime,timezone
 from pathlib import Path
 
@@ -158,10 +163,77 @@ def scanModelFiles():
             continue
     return events
 
+# process-name fragments of common EDR / endpoint-protection sensors
+sensorSignatures=r'falcond|falcon-sensor|com\.crowdstrike|CSFalconService|MsMpEng|MsSense|wdavdaemon|mdatp|SentinelAgent|sentinelone|sentineld|cbdaemon|CbDefense|elastic-endpoin|osqueryd'
+
+def runQuiet(cmd):
+    try:
+        return subprocess.run(cmd,capture_output=True,text=True,timeout=10).stdout
+    except Exception:
+        return ''
+
+def scanSensor():
+    """Is any known endpoint security sensor running?"""
+    if os.name=='nt':
+        names=listProcesses()
+    else:
+        names=runQuiet(['ps','-eo','comm=']).splitlines()  # executable names only, not arguments
+    running=any(re.search(sensorSignatures,name,re.I) for name in names)
+    return [{'type':'sensor','state':'running' if running else 'absent'}]
+
+def scanPosture():
+    """Ask the OS whether the firewall and disk encryption are on. Only reports what it can read without admin rights."""
+    events,system=[],platform.system()
+    def add(check,out,onPattern,offPattern):
+        if re.search(onPattern,out,re.I):
+            events.append({'type':'posture','check':check,'state':'on'})
+        elif re.search(offPattern,out,re.I):
+            events.append({'type':'posture','check':check,'state':'off'})
+    if system=='Darwin':
+        add('firewall',runQuiet(['/usr/libexec/ApplicationFirewall/socketfilterfw','--getglobalstate']),r'enabled|State = [12]',r'disabled|State = 0')
+        add('diskEncryption',runQuiet(['fdesetup','status']),r'FileVault is On',r'FileVault is Off')
+    elif system=='Windows':
+        out=runQuiet(['netsh','advfirewall','show','allprofiles','state'])
+        states=re.findall(r'^State\s+(ON|OFF)',out,re.I|re.M)
+        if states:
+            events.append({'type':'posture','check':'firewall','state':'off' if any(s.upper()=='OFF' for s in states) else 'on'})
+    return events
+
+def anonymousHost():
+    """Stable pseudonym for this machine, so the backend never learns the real hostname."""
+    return 'host-'+hashlib.sha256(socket.gethostname().encode()).hexdigest()[:8]
+
+def upload(scan,baseUrl):
+    key=os.environ.get('SHADOWTRACE_KEY','')
+    if not key:
+        sys.exit('Set the SHADOWTRACE_KEY environment variable to the ingest key first.')
+    isLocal=re.match(r'^http://(localhost|127\.0\.0\.1)(:\d+)?(/|$)',baseUrl)
+    if not baseUrl.startswith('https://') and not isLocal:
+        sys.exit('Refusing to send the key over plain HTTP. Use an https:// URL.')
+    body=json.dumps(scan).encode()
+    req=urllib.request.Request(baseUrl.rstrip('/')+'/api/scans',data=body,method='POST',
+        headers={'content-type':'application/json','authorization':'Bearer '+key,'user-agent':'shadowtrace-agent/1'})
+    try:
+        with urllib.request.urlopen(req,timeout=20) as res:
+            print('Uploaded as',scan['host'],'->',res.read().decode())
+    except urllib.error.HTTPError as err:
+        sys.exit(f'Upload rejected: HTTP {err.code} {err.read().decode()[:200]}')
+    except Exception as err:
+        sys.exit(f'Upload failed: {err}')
+
 def main():
-    events=scanProcesses()+scanListeners()+scanMcp()+scanSecrets()+scanModelFiles()
+    events=scanProcesses()+scanListeners()+scanMcp()+scanSecrets()+scanSensor()+scanPosture()+scanModelFiles()
     scan={'schema':'shadowtrace/v1','host':socket.gethostname(),'os':platform.system().replace('Darwin','macOS'),
-          'user':getpass.getuser(),'collectedAt':datetime.now(timezone.utc).isoformat(),'events':events}
+          'collectedAt':datetime.now(timezone.utc).isoformat(),'events':events}
+    if '--upload' in sys.argv:
+        idx=sys.argv.index('--upload')
+        if idx+1>=len(sys.argv):
+            sys.exit('Usage: --upload https://your-worker.workers.dev')
+        if '--real-hostname' not in sys.argv:
+            scan['host']=anonymousHost()
+        scan['host']=re.sub(r'[^A-Za-z0-9._-]','-',scan['host'])[:64]
+        upload(scan,sys.argv[idx+1])
+        return
     if '--stdout' in sys.argv:
         print(json.dumps(scan,indent=1))
         return

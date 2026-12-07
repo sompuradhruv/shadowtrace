@@ -1,1 +1,5 @@
+node_modules/
+.wrangler/
+.dev.vars
 shadowtrace_scan.json
+__pycache__/

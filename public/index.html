@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Scripts may only load from this site, and the page may only talk to its own backend. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>ShadowTrace — AI Endpoint Exposure Monitor</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <div><h1>Shadow<span>Trace</span></h1><div class="sub">AI Endpoint Exposure Monitor · find, measure and reduce the security risk of AI tools on company laptops</div><div class="by">Project by <b>Dhruv Sompura</b> · <a href="https://github.com/sompuradhruv/shadowtrace" target="_blank" rel="noopener noreferrer">source on GitHub</a></div></div>
+  <span class="grow"></span>
+  <div class="hdr" id="hdr"></div>
+</header>
+<nav id="tabs">
+  <button data-tab="overview" class="on">Overview</button>
+  <button data-tab="detections">Detections</button>
+  <button data-tab="endpoints">Endpoints</button>
+  <button data-tab="data">Data &amp; network</button>
+  <button data-tab="dlp">Prompt scanner</button>
+  <button data-tab="rules">Rules</button>
+  <button data-tab="how">How it works</button>
+</nav>
+<main>
+<section id="overview" class="on"></section>
+<section id="detections"></section>
+<section id="endpoints"></section>
+<section id="data"></section>
+<section id="dlp"></section>
+<section id="rules"></section>
+<section id="how"></section>
+</main>
+<aside id="drawer"></aside>
+<div id="pop" role="dialog" aria-live="polite"></div>
+<script src="engine.js"></script>
+<script src="help.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

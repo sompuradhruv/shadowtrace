@@ -1,61 +1,80 @@
 # ShadowTrace — AI Endpoint Exposure Monitor
 
-Finds, scores and helps reduce the security risk created by AI tools running on employee endpoints: unsanctioned AI apps, secrets pasted into prompts, exposed local model servers, over-privileged MCP servers, and AI coding agents touching credentials.
+**Project by Dhruv Sompura**
 
-**Live demo:** `https://<your-username>.github.io/shadowtrace/`
+Finds, measures and helps reduce the security risk created by AI tools on employee laptops: unapproved AI apps, secrets pasted into prompts, exposed local model servers, over-privileged AI plug-ins (MCP servers), AI coding agents touching credentials, and missing endpoint protections.
+
+**Live:** `https://shadowtrace.<your-subdomain>.workers.dev`
+
+## Architecture
+
+```
+Python agent  --HTTPS + ingest key-->  Cloudflare Worker (/api/*)  -->  D1 database (SQLite)
+(agent/)                               auth, validation, rate limit         |
+                                                                            v
+                                     Dashboard (public/)  <--  GET /api/fleet (cached snapshot)
+                                     rules, risk scoring, charts, prompt scanner
+```
+
+| Path | What it is |
+|---|---|
+| `agent/shadowtrace_agent.py` | Read-only endpoint scanner. Python standard library only. |
+| `src/worker.js` | API: ingest, fleet snapshot, triage, delete. |
+| `schema.sql` | D1 tables. |
+| `public/engine.js` | Policy, 10 detection rules, risk model, prompt DLP scanner. |
+| `public/app.js`, `help.js`, `app.css`, `index.html` | Dashboard UI and the plain-English explanations. |
+| `public/_headers` | Security headers (CSP, no framing, no sniffing). |
 
 ## What is real and what is simulated
 
 | Part | Status |
 |---|---|
-| Detection engine (9 rules, de-duplication, risk scoring) | Real code, runs in the browser |
-| Prompt DLP scanner (regex + Luhn + entropy, redaction) | Real code, runs in the browser |
-| Endpoint agent (`agent/shadowtrace_agent.py`) | Real: scans the machine it runs on |
-| 36-endpoint fleet and 14 days of telemetry | **Synthetic**, generated from a fixed seed |
-| Control effectiveness percentages in the what-if panel | **Assumptions**, not measurements |
+| Agent, API, database, detection rules, risk scoring, prompt scanner, triage | Real code |
+| LIVE endpoints in the dashboard | Real machines that uploaded a scan |
+| The 36 DEMO laptops, their network and DLP events | **Synthetic**, generated from a fixed seed |
+| Control effectiveness in the what-if panel | **Assumptions**, not measurements |
 
-## Components
+## API
 
-1. **Endpoint agent** (Python, standard library only, read-only). Inventories running AI apps, local model servers and whether they are reachable beyond loopback, MCP server configs (shell/broad-filesystem capability, unpinned packages), plaintext AI API keys in shell profiles, and large model files. Records the *location and kind* of a secret, never its value.
-2. **Detection engine**. Rules are data plus a predicate over one normalised event schema, so the same rules run on synthetic telemetry and on a real agent scan. Each rule maps to MITRE ATT&CK and the OWASP Top 10 for LLM Applications (2025) where a mapping honestly exists.
-3. **Risk model**. Per endpoint: `100·(1−e^(−Σ/60))`, where Σ sums severity weight × recency decay (7-day half-life). Saturating, explainable, and cheap to recompute.
-4. **Prompt DLP scanner**. Classifies text as ALLOW / REDACT / BLOCK / REVIEW and produces a redacted copy. Also flags prompt-injection phrasing and invisible characters in content an agent is about to read.
-5. **What-if panel**. Toggle a control (web gateway block, inline DLP, EDR app control, etc.) and see projected fleet-risk reduction, to prioritise which control to ship first.
+| Method | Path | Key | Purpose |
+|---|---|---|---|
+| GET | `/api/health` | none | Liveness |
+| GET | `/api/fleet` | none | Hosts, events (14 days), triage status |
+| POST | `/api/scans` | ingest | Agent uploads a scan |
+| POST | `/api/triage` | admin | Set a detection's status |
+| DELETE | `/api/hosts/<name>` | admin | Remove an endpoint and its data |
 
-## Run it
+Security design (auth, rate limits, input limits, parameterised SQL, CSP, data minimisation) is explained in the dashboard's **How it works** tab.
+
+## Run locally
 
 ```bash
-# dashboard: just open the file, there is no build step and no dependency
-open index.html
-
-# scan your own machine, then click "Import agent scan" in the dashboard
-python3 agent/shadowtrace_agent.py
+npm install
+cp .dev.vars.example .dev.vars
+npm run db:init:local
+npm run dev                      # http://localhost:8787
+SHADOWTRACE_KEY=dev-ingest-key-change-me python3 agent/shadowtrace_agent.py --upload http://localhost:8787
 ```
 
-## Host it free (GitHub Pages, about 2 minutes)
+## Deploy (free Cloudflare plan)
 
-1. Create a public repo named `shadowtrace` on GitHub.
-2. Upload `index.html`, `README.md` and the `agent/` folder (drag and drop on the repo page works, or `git push`).
-3. Repo **Settings → Pages → Source: Deploy from a branch → main / (root) → Save**.
-4. After about a minute the site is live at `https://<your-username>.github.io/shadowtrace/`.
-
-Do **not** commit your own `shadowtrace_scan.json`; it describes your machine. Netlify Drop or Cloudflare Pages work the same way if you prefer.
-
-## Security of the tool itself
-
-- CSP `default-src 'none'`: the page cannot make any network request, so pasted prompts and imported scans cannot leave the tab.
-- Imported scans are treated as untrusted: schema check, type allowlist, length caps, and every value is HTML-escaped before rendering.
-- The agent is read-only, uses no third-party packages, and only connects to the machine's own addresses.
+```bash
+npm install
+npx wrangler login
+npx wrangler d1 create shadowtrace        # copy database_id into wrangler.toml
+npm run db:init
+npx wrangler deploy
+npx wrangler secret put INGEST_KEY        # paste output of: openssl rand -hex 32
+npx wrangler secret put ADMIN_KEY         # a different one
+export SHADOWTRACE_KEY=<ingest key>
+python3 agent/shadowtrace_agent.py --upload https://shadowtrace.<your-subdomain>.workers.dev
+```
 
 ## Known limitations
 
-- Regex DLP has false positives/negatives; production DLP adds exact-data matching and ML classifiers.
-- Process-name matching is trivially evaded by renaming a binary; a real EDR would use signer/hash and behaviour.
-- The agent sees a point-in-time snapshot, not a stream; it cannot see parent/child process chains (rule ST-007 only fires on the synthetic data).
-- 5 of 10 OWASP LLM categories have no endpoint-side rule; the dashboard shows these as gaps on purpose.
-
-## Next steps
-
-- Emit agent findings as CrowdStrike Falcon custom IOAs / Zscaler URL categories instead of a JSON file.
-- Calibrate control effectiveness from before/after detection counts.
-- Add a browser-extension inventory (AI extensions with page-read permission).
+- Rules run in the browser; at fleet scale they would run server-side or in a stream processor.
+- The agent is a point-in-time snapshot and cannot see process chains, network traffic or prompts, so ST-007 and the network/DLP views use synthetic data.
+- Pattern-based DLP has false positives and misses.
+- Process-name matching is evadable by renaming a binary.
+- One shared ingest key; production would issue a revocable key per device.
+- `/api/fleet` is public by design for the demo, which is why the agent sends a hashed hostname and no username.
